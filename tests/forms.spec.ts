@@ -1,4 +1,5 @@
-import { test, expect, type Page, type Frame, type Locator } from '@playwright/test';
+import { type Page, type Frame, type Locator } from '@playwright/test';
+import { test, expect } from './safe';
 import { attachScreenshot } from './helpers';
 
 /**
@@ -11,13 +12,8 @@ import { attachScreenshot } from './helpers';
  * A rule that the website applies only on Submit is reported as "NOT DETECTED".
  * Set STRICT_VALIDATION=1 to make "NOT DETECTED" fail the test.
  */
-const FORMS = [
-  { site: 'Academy', name: 'Enquiry form', url: 'https://www.quickhealacademy.com/enquiry-form/' },
-  { site: 'Academy', name: 'Contact us form', url: 'https://www.quickhealacademy.com/contact-us/' },
-  { site: 'Seqrite', name: 'Contact sales form', url: 'https://www.seqrite.com/contact-sales-person/' },
-  { site: 'Seqrite', name: 'EPP Cloud demo form', url: 'https://www.seqrite.com/epp-cloud-demo/' },
-  { site: 'Foundation', name: 'Contact us form', url: 'https://www.quickhealfoundation.org/contact-us/' },
-];
+import { sites, target } from './inventory';
+const FORMS = sites.flatMap(site => site.pages.filter(p => p.kind === 'form').map(p => ({site:site.name,name:p.name,url:target(site,p)})));
 
 const STRICT = process.env.STRICT_VALIDATION === '1';
 
@@ -43,10 +39,7 @@ async function blockSubmitEvents(page: Page) {
 
 async function blockOutgoingData(page: Page) {
   await page.context().route('**/*', (route) => {
-    const req = route.request();
-    const safeMethod = ['GET', 'HEAD', 'OPTIONS'].includes(req.method());
-    const carriesTestData = /sentinel|9876543210/i.test(req.url());
-    return safeMethod && !carriesTestData ? route.fallback() : route.abort();
+    return route.abort('blockedbyclient');
   });
 }
 
@@ -220,6 +213,6 @@ for (const f of FORMS) {
 
     if (STRICT) expect.soft(missed, summary).toBe(0);
     // nothing verifiable -> show as SKIPPED, not as a pass
-    test.skip(detected === 0 && testInfo.errors.length === 0, 'No validation is visible before Submit, so it cannot be checked');
+    if (detected === 0 && testInfo.errors.length === 0) test.skip(true, 'No validation visible before Submit; submission not performed');
   });
 }

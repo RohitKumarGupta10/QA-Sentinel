@@ -23,6 +23,7 @@ export default defineConfig({
   use: {
     ...devices['Desktop Chrome'],
     actionTimeout: 20_000,
+    serviceWorkers: 'block',
     navigationTimeout: 45_000,
     screenshot: 'only-on-failure',
     trace: 'retain-on-failure',

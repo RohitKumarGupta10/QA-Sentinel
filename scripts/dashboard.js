@@ -32,8 +32,7 @@ function parseReport(file) {
 }
 
 function collect(dir) {
-  if (!dir || !fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir).sort().map((d) => {
+  const found = (dir && fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []).map((d) => {
     const file = path.join(dir, d, 'flaky_report.md');
     if (!fs.existsSync(file)) return null;
     const { rows, details } = parseReport(file);
@@ -47,12 +46,22 @@ function collect(dir) {
       total: rows.length,
     };
   }).filter(Boolean);
+  const names = {'quickheal-india':'QuickHeal India','quickheal-global':'QuickHeal Global','quickheal-us':'QuickHeal US',seqrite:'Seqrite',guardian:'Guardian',foundation:'Foundation',academy:'Academy'};
+  for(const slug of (env.EXPECTED_SITES||'').split(',').filter(Boolean)){
+    const d='flaky-report-'+slug;
+    if(!found.some(s=>s.dir===d&&s.total>0&&s.skipped<s.total)){
+      const name=names[slug]||slug;
+      const old=found.findIndex(s=>s.dir===d); if(old>=0)found.splice(old,1);
+      found.push({dir:d,name,rows:[{test:'['+name+'] Missing or entirely skipped results',b1:'missing',b2:'missing',verdict:'BROKEN'}],details:[],passed:0,flaky:0,broken:1,skipped:0,total:1});
+    }
+  }
+  return found;
 }
 
 const sum = (sites, k) => sites.reduce((a, s) => a + s[k], 0);
 const icon = (s) => (s.broken ? '❌' : s.flaky ? '⚠️' : '✅');
 const shortName = (t) => t.replace(/^\[.+?\]\s*/, '').replace(/ loads$/, '');
-const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 
 if (mode === 'summary') {
   const sites = collect(arg1);
@@ -82,6 +91,7 @@ if (mode === 'summary') {
 } else if (mode === 'gate') {
   const sites = collect(arg1);
   const broken = sites.flatMap((s) => s.rows.filter((r) => r.verdict === 'BROKEN').map((r) => `${s.name}: ${shortName(r.test)}`));
+  if (env.PIPELINE_ERROR === 'true') { console.log('::error title=Quality gate::Infrastructure failure'); process.exit(1); }
   if (!sites.length) { console.log('::error title=Quality gate::No test results were found'); process.exit(1); }
   if (broken.length) { console.log(`::error title=Quality gate failed::${broken.length} broken test(s): ${broken.join('; ')}`); process.exit(1); }
   console.log(`Quality gate passed (${sum(sites, 'total')} tests, ${sum(sites, 'flaky')} flaky)`);
@@ -104,8 +114,8 @@ if (mode === 'summary') {
     scope: env.SCOPE_NAME || '',
     sites: sites.map((s) => ({
       name: s.name, passed: s.passed, flaky: s.flaky, broken: s.broken, skipped: s.skipped, total: s.total,
-      report: fs.existsSync(path.join(arg2, 'playwright-report-' + slug(s.dir))) ? `./playwright-report-${slug(s.dir)}/` : '',
-      rows: s.rows, details: s.details,
+      report: env.GITHUB_SERVER_URL && env.GITHUB_REPOSITORY && env.GITHUB_RUN_ID ? `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}#artifacts` : '',
+      rows: s.rows, details: [],
     })),
   };
   fs.mkdirSync(arg2, { recursive: true });
@@ -117,12 +127,12 @@ if (mode === 'summary') {
   const pick = (v) => sites.flatMap((s) => s.rows.filter((r) => r.verdict === v).map((r) => ({ site: s.name, test: shortName(r.test) })));
   const broken = pick('BROKEN'), flaky = pick('FLAKY');
   const totals = { passed: sum(sites, 'passed'), flaky: sum(sites, 'flaky'), broken: sum(sites, 'broken'), skipped: sum(sites, 'skipped'), total: sum(sites, 'total') };
-  const status = !sites.length ? 'ERROR' : broken.length ? 'FAILED' : flaky.length ? 'FLAKY' : 'PASSED';
+  const status = env.PIPELINE_ERROR === 'true' || !sites.length ? 'ERROR' : broken.length ? 'FAILED' : flaky.length ? 'FLAKY' : 'PASSED';
   const [owner, repoName] = (env.GITHUB_REPOSITORY || '/').split('/');
   const runUrl = env.GITHUB_RUN_ID ? `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}` : '';
   const dashboardUrl = owner ? `https://${owner}.github.io/${repoName}/` : '';
   const scope = env.SCOPE_NAME || '';
-  const subject = status === 'ERROR' ? `\u274C QA Sentinel: pipeline error, no results (${scope})`
+  const subject = status === 'ERROR' ? `\u274C QA Sentinel: pipeline or infrastructure error (${scope})`
     : status === 'PASSED' ? `\u2705 QA Sentinel: all ${totals.total - totals.skipped} tests passed (${scope})`
     : status === 'FLAKY' ? `\u26A0\uFE0F QA Sentinel: ${flaky.length} flaky test(s), none broken (${scope})`
     : `\u274C QA Sentinel: ${broken.length} broken test(s), ${flaky.length} flaky (${scope})`;
@@ -142,9 +152,9 @@ if (mode === 'summary') {
   const run = totals.total - totals.skipped;
   const pct = run ? Math.round((100 * totals.passed) / run) : 0;
   const st = status === 'PASSED' ? 'good' : status === 'FLAKY' ? 'warn' : 'bad';
-  const head = status === 'ERROR' ? 'Pipeline error: no results'
+  const head = status === 'ERROR' ? 'Pipeline or infrastructure error'
     : broken.length ? `${broken.length} test${broken.length > 1 ? 's are' : ' is'} failing`
-    : flaky.length ? `${flaky.length} flaky test${flaky.length > 1 ? 's' : ''} under watch` : 'Every website is healthy';
+    : flaky.length ? `${flaky.length} flaky test${flaky.length > 1 ? 's' : ''} under watch` : 'No failing completed checks';
   const seg = (p, f, b, t) => {
     const w = (n) => (t ? Math.round((100 * n) / t) : 0);
     const cells = [[p, C.good], [f, C.warn], [b, C.bad]].filter(([n]) => n > 0 && w(n) > 0)
@@ -177,7 +187,7 @@ if (mode === 'summary') {
     // hero
     `<tr><td bgcolor="${C.hero}" style="background:${C.hero};border:1px solid ${C.line};border-radius:18px;padding:24px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>` +
     `<td width="130" valign="middle" align="center" style="${F}"><div style="font-size:50px;font-weight:800;line-height:1;color:${C[st]}">${status === 'ERROR' ? '--' : pct + '%'}</div><div style="font-size:12px;color:${C.mut};padding-top:4px">pass rate</div></td>` +
-    `<td valign="middle" style="padding-left:18px;${F}"><div style="font-size:22px;font-weight:800;line-height:1.2;color:${C.fg}">${esc(head)}</div><div style="font-size:12px;color:${C.mut};padding-top:6px">${meta}</div></td></tr></table>` +
+    `<td valign="middle" style="padding-left:18px;${F}"><div style="font-size:22px;font-weight:800;line-height:1.2;color:${C.fg}">${esc(head)}</div><div style="font-size:12px;color:${C.mut};padding-top:6px">${esc(meta)}</div></td></tr></table>` +
     `<div style="height:16px;line-height:16px">&nbsp;</div>${seg(totals.passed, totals.flaky, totals.broken, totals.total)}</td></tr>` +
     `<tr><td style="height:12px;line-height:12px">&nbsp;</td></tr>` +
     // tiles

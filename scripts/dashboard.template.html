@@ -77,9 +77,9 @@ function hero(){
  const run=T.total-T.skipped, pct=run?Math.round(T.passed/run*100):0, R=100, C=2*Math.PI*R;
  const st=!data.sites.length?'warn':T.broken?'bad':T.flaky?'warn':'good';
  const col={bad:'var(--bad)',warn:'var(--warn)',good:'var(--good)'}[st];
- const head={bad:`${T.broken} test${T.broken>1?'s are':' is'} failing`,warn:`${T.flaky} flaky test${T.flaky>1?'s':''} under watch`,good:'Every website is healthy'}[st];
+ const head={bad:`${T.broken} test${T.broken>1?'s are':' is'} failing`,warn:`${T.flaky} flaky test${T.flaky>1?'s':''} under watch`,good:'No failing completed checks'}[st];
  $('#hero').innerHTML=`<div class="ring"><svg width="230" height="230" viewBox="0 0 230 230"><circle cx="115" cy="115" r="${R}" fill="none" stroke="#1d3466" stroke-width="14"/><circle cx="115" cy="115" r="${R}" fill="none" stroke="${col}" stroke-width="14" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C*(1-pct/100)}" style="transition:stroke-dashoffset 1s"/></svg><div class="c"><div class="num" style="color:${col}">${pct}%</div><small>pass rate</small></div></div>
- <div><h1>${esc(head)}</h1><p>${data.sites.length} websites, ${T.total} page checks. Each test runs twice: passing once and failing once means flaky, failing twice means broken.</p>
+ <div><h1>${esc(head)}</h1><p>${data.sites.length} websites, ${T.total} automated checks. Each test runs twice: passing once and failing once means flaky, failing twice means broken.</p>
  <div class="stats"><div class="stat"><b>${T.total}</b><span>Tests</span></div><div class="stat"><b class="good">${T.passed}</b><span>Passed</span></div><div class="stat"><b class="warn">${T.flaky}</b><span>Flaky</span></div><div class="stat"><b class="bad">${T.broken}</b><span>Broken</span></div><div class="stat"><b>${T.skipped}</b><span>Skipped</span></div></div></div>`;
 }
 function grid(){
@@ -90,7 +90,7 @@ function grid(){
   const why=s.details.map(d=>`<div class="why"><b>${esc(d.title)}</b>\n${esc(d.body)}</div>`).join('');
   return `<article class="site ${k}"><header><h3>${esc(s.name)}</h3><span class="badge">${label[k]}</span></header>
   <div class="seg" role="img" aria-label="${s.passed} passed, ${s.flaky} flaky, ${s.broken} broken"><i style="width:${w(s.passed)}%;background:var(--good)"></i><i style="width:${w(s.flaky)}%;background:var(--warn)"></i><i style="width:${w(s.broken)}%;background:var(--bad)"></i></div>
-  <div class="meta"><span>${s.passed}/${s.total} passed</span><span class="warn">${s.flaky} flaky</span><span class="bad">${s.broken} broken</span>${s.report?`<a href="${esc(s.report)}">Playwright report</a>`:''}</div>
+  <div class="meta"><span>${s.passed}/${s.total} passed</span><span class="warn">${s.flaky} flaky</span><span class="bad">${s.broken} broken</span>${s.report?`<a href="${esc(s.report)}">Report artifacts</a>`:''}</div>
   <details${bad.length?' open':''}><summary>${s.total} tests</summary><table><tr><th>Page</th><th>Build 1</th><th>Build 2</th><th>Result</th></tr>${s.rows.map(r=>`<tr><td>${esc(short(r.test))}</td><td>${esc(r.b1)}</td><td>${esc(r.b2)}</td><td class="v ${esc(r.verdict)}">${esc(r.verdict)}</td></tr>`).join('')}</table>${why}</details></article>`}).join('')
   :'<div class="empty">No websites match. Clear the search or pick another filter.</div>';
 }

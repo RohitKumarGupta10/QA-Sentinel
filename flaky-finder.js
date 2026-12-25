@@ -52,20 +52,21 @@ const AUTO = process.argv.includes('--auto');
 const extraArgs = (process.env.PW_ARGS ?? '').split(' ').filter(Boolean); // e.g. PW_ARGS="tests/pages.spec.ts"
 if (process.env.PW_GREP)
     extraArgs.push('--grep', process.env.PW_GREP); // e.g. PW_GREP='\[Seqrite\]' = run only one website
-const GROQ_MODEL = 'llama-3.3-70b-versatile'; // if outdated, pick a current one at console.groq.com
+const GROQ_MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile'; // if outdated, pick a current one at console.groq.com
 // ---------- 1. RUN TESTS ----------
 function runBuild(id) {
     const file = `build${id}.json`;
     console.log(`\n=== Running Build ${id} ===`);
     // Run Playwright's CLI directly with this same Node: no shell, no npx, no extra windows
     const cli = require.resolve('@playwright/test/cli');
-    (0, child_process_1.spawnSync)(process.execPath, [cli, 'test', ...extraArgs], {
+    fs.rmSync(file, { force: true });
+    const child = (0, child_process_1.spawnSync)(process.execPath, [cli, 'test', ...extraArgs], {
         cwd: process.cwd(),
         stdio: 'inherit',
         windowsHide: true,
         env: { ...process.env, BUILD_ID: String(id), PLAYWRIGHT_JSON_OUTPUT_NAME: file, NODE_OPTIONS: '--no-warnings' },
     });
-    if (!fs.existsSync(file)) {
+    if (child.error || child.signal || !fs.existsSync(file)) {
         console.error(`\nNo ${file} was created. Playwright could not start (see errors above).`);
         process.exit(2);
     }
@@ -86,6 +87,8 @@ function parseResults(file) {
         (suite.suites ?? []).forEach(walk);
     };
     (json.suites ?? []).forEach(walk);
+    if (json.errors?.length || !Object.keys(out).length)
+        throw new Error('Incomplete or empty Playwright report: ' + file);
     return out;
 }
 // ---------- 2. COMPARE ----------
@@ -93,11 +96,15 @@ function compare(b1, b2) {
     const rows = [];
     const flaky = [];
     const broken = [];
-    for (const name of Object.keys(b1)) {
-        const s1 = b1[name].status;
+    for (const name of new Set([...Object.keys(b1), ...Object.keys(b2)])) {
+        const s1 = b1[name]?.status ?? 'missing';
         const s2 = b2[name]?.status ?? 'missing';
         let verdict;
-        if (s1 === 'passed' && s2 === 'passed')
+        if (s1 === 'missing' || s2 === 'missing') {
+            verdict = 'BROKEN';
+            broken.push(name);
+        }
+        else if (s1 === 'passed' && s2 === 'passed')
             verdict = 'PASSED';
         else if (s1 === 'failed' && s2 === 'failed') {
             verdict = 'BROKEN';
@@ -128,6 +135,7 @@ async function askAI(name, error) {
         const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
             method: 'POST',
             headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+            signal: AbortSignal.timeout(10000),
             body: JSON.stringify({ model: GROQ_MODEL, messages: [{ role: 'user', content: prompt }] }),
         });
         if (!res.ok)
@@ -202,8 +210,8 @@ async function main() {
         ...rows.map(([n, a, b, v]) => `| ${n} | ${a} | ${b} | ${v} |`)];
     const toQuarantine = [];
     for (const name of flaky) {
-        const error = b1[name].error || b2[name].error;
-        const why = await askAI(name, error);
+        const error = b1[name]?.error || b2[name]?.error || '';
+        const why = await askAI(name, error.replace(/https?:\/\/[^\s]+/g, '[URL redacted]'));
         console.log(`\nFLAKY: ${name}\n  Error: ${error.slice(0, 150)}\n  AI says: ${why}`);
         report.push('', `## Flaky: ${name}`, `- Error: \`${error.slice(0, 200)}\``, `- AI analysis: ${why}`);
         if (AUTO || (await ask(`Quarantine '${name}'? (y/n): `)).trim().toLowerCase() === 'y') {
@@ -218,4 +226,4 @@ async function main() {
     console.log('\nReport saved: flaky_report.md');
     process.exit(broken.length ? 1 : 0);
 }
-main();
+main().catch(e => { console.error(e); process.exit(2); });

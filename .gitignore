@@ -12,3 +12,6 @@ audit.txt
 auth.json
 .env
 quarantine.json
+
+.monitor-state/
+*.tmp

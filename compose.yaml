@@ -1,0 +1,16 @@
+services:
+  qa-monitor:
+    build:
+      context: .
+      dockerfile: Dockerfile.monitor
+    restart: unless-stopped
+    environment:
+      ACTIVEPIECES_WEBHOOK_URL: ${ACTIVEPIECES_WEBHOOK_URL:?Set webhook URL in .env}
+      MONITOR_STATE_DIR: /state
+      MONITOR_FAILURE_THRESHOLD: "2"
+      MONITOR_SLOW_MS: "8000"
+      MONITOR_TLS_DAYS: "14"
+    volumes:
+      - qa-monitor-state:/state
+volumes:
+  qa-monitor-state:

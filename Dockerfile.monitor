@@ -1,0 +1,7 @@
+FROM node:24-alpine
+WORKDIR /app
+COPY config ./config
+COPY scripts/monitor.js scripts/dashboard.js ./scripts/
+ENV MONITOR_STATE_DIR=/state
+VOLUME /state
+CMD ["node","scripts/monitor.js"]

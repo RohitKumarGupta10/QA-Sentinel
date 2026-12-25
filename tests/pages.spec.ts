@@ -1,90 +1,23 @@
-import { test, expect } from '@playwright/test';
-import { attachScreenshot } from './helpers';
-
-/**
- * Smoke checks: every page of every website must load.
- * Test titles MUST start with "[Site name]" because ci.yml selects a website with --grep.
- *
- * >>> Edit the SITES list below: change URLs, add or remove pages. <<<
- * Tip: open each URL in your browser first. If it shows a 404 there, it will fail here too.
- */
-type Page = { name: string; path: string };
-type Site = { name: string; base: string; pages: Page[] };
-
-const SITES: Site[] = [
-  {
-    name: 'QuickHeal India',
-    base: 'https://www.quickheal.co.in',
-    pages: [
-      { name: 'Home', path: '/' },
-      { name: 'Product renew', path: '/quick-heal-product-renew' },
-      { name: 'Offline Updates', path: '/quick-heal-antivirus-updates-download' },
-      { name: 'Installer', path: '/installer' },
-    ],
-  },
-  {
-    name: 'QuickHeal Global',
-    base: 'https://www.quickheal.com',
-    pages: [{ name: 'Home', path: '/' }],
-  },
-  {
-    name: 'QuickHeal US',
-    base: 'https://us.quickheal.com',
-    pages: [{ name: 'Home', path: '/' }],
-  },
-  {
-    name: 'Seqrite',
-    base: 'https://www.seqrite.com',
-    pages: [
-      { name: 'Home', path: '/' },
-      { name: 'Contact sales', path: '/contact-sales-person/' },
-      { name: 'EPP Cloud demo', path: '/epp-cloud-demo/' },
-      { name: 'Product installer', path: '/seqrite-product-installer/' },
-    ],
-  },
-  {
-    name: 'Guardian',
-    base: 'https://www.guardianav.co.in',
-    pages: [
-      { name: 'Home', path: '/' },
-      { name: 'Renew', path: '/renew' },
-      { name: 'Setup', path: '/setup' },
-      { name: 'Update', path: '/update' },
-    ],
-  },
-  {
-    name: 'Foundation',
-    base: 'https://www.quickhealfoundation.org',
-    pages: [
-      { name: 'Home', path: '/' },
-      { name: 'Contact us', path: '/contact-us/' },
-    ],
-  },
-  {
-    name: 'Academy',
-    base: 'https://www.quickhealacademy.com',
-    pages: [
-      { name: 'Home', path: '/' },
-      { name: 'Enquiry form', path: '/enquiry-form/' },
-      { name: 'Contact us', path: '/contact-us/' },
-    ],
-  },
-];
-
-// screenshot of every checked page (pass or fail) -> visible in the Playwright HTML report
-test.afterEach(async ({ page }, testInfo) => {
-  await attachScreenshot(page, testInfo, 'page screenshot');
-});
-
-for (const site of SITES) {
-  for (const p of site.pages) {
-    test(`[${site.name}] ${p.name} loads`, async ({ page }) => {
-      const url = site.base + p.path;
-      const response = await page.goto(url, { waitUntil: 'domcontentloaded' });
-      expect(response, `no response from server for ${url}`).not.toBeNull();
-      expect(response!.status(), `HTTP status for ${url} (final URL: ${page.url()})`).toBeLessThan(400);
-      await expect(page.locator('body')).toBeVisible();
-      await expect(page).toHaveTitle(/.+/);
-    });
-  }
+import {test,expect} from './safe';
+import {sites,target} from './inventory';
+import {attachScreenshot} from './helpers';
+test.afterEach(async ({page},info)=>{await attachScreenshot(page,info,'page screenshot');});
+for(const site of sites) for(const entry of site.pages) {
+ test(`[${site.name}] ${entry.name} loads and has business content`,async({page})=>{
+  const response=await page.goto(target(site,entry),{waitUntil:'domcontentloaded'});
+  expect(response?.status(),'HTTP status').toBeGreaterThanOrEqual(200);
+  expect(response?.status(),'HTTP status').toBeLessThan(400);
+  expect(new URL(page.url()).protocol).toBe('https:');
+  const allowed= new URL(site.base).hostname.replace(/^www\./,'');
+  expect(new URL(page.url()).hostname.replace(/^www\./,''),'unexpected redirect host').toBe(allowed);
+  await expect(page.locator('body')).toBeVisible();
+  await expect(page).toHaveTitle(/\S/);
+  const body=await page.locator('body').innerText();
+  expect(body.trim().length,'nonempty business content').toBeGreaterThan(80);
+  expect(await page.title()).not.toMatch(/404|page not found|access denied|service unavailable|just a moment/i);
+  if(entry.expectedText) expect(body).toContain(entry.expectedText);
+  if(entry.kind==='renew') await expect(page.locator('input:not([type=hidden])').filter({visible:true}).first()).toBeVisible();
+  if(entry.kind==='product') await expect(page.getByText(/buy now|purchase|pricing|request.*demo|contact sales|learn more|total security|internet security|antivirus|endpoint protection/i).filter({visible:true}).first()).toBeVisible();
+  if(entry.kind==='download') await expect(page.getByText(/download|installer|setup|update/i).filter({visible:true}).first()).toBeVisible();
+ });
 }

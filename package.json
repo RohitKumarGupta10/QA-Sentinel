@@ -8,11 +8,12 @@
     "build": "tsc -p tsconfig.build.json",
     "test": "playwright test",
     "monitor": "node scripts/monitor.js",
-    "finder": "node --no-warnings flaky-finder.js"
+    "finder": "npm run build && node --no-warnings flaky-finder.js",
+    "validate:offline": "node scripts/self-test.js"
   },
   "devDependencies": {
-    "@playwright/test": "latest",
-    "@types/node": "latest",
-    "typescript": "latest"
+    "@playwright/test": "1.65.2",
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2"
   }
 }
