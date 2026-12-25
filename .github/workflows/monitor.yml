@@ -1,0 +1,54 @@
+name: QA Sentinel - Website Monitor
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sentinel-website-monitor
+  cancel-in-progress: false
+jobs:
+  monitor:
+    if: ${{ vars.MONITOR_ENABLED != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Restore incident history
+        uses: actions/cache/restore@v4
+        with:
+          path: .monitor-state
+          key: sentinel-monitor-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: sentinel-monitor-v1-
+      - name: Check HTTP, TLS and latency
+        env:
+          ACTIVEPIECES_WEBHOOK_URL: ${{ secrets.ACTIVEPIECES_WEBHOOK_URL }}
+          MONITOR_FAILURE_THRESHOLD: ${{ vars.MONITOR_FAILURE_THRESHOLD || '2' }}
+          MONITOR_REPOSITORY: ${{ github.repository }}
+          MONITOR_INTERVAL_LABEL: '5-minute'
+        run: node scripts/monitor.js --once
+      - name: Persist incident history
+        if: ${{ always() && !cancelled() && hashFiles('.monitor-state/state.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .monitor-state
+          key: sentinel-monitor-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Latest probe summary
+        if: always()
+        run: |
+          if [ -f .monitor-state/latest.json ]; then
+            node -e 'const r=require("./.monitor-state/latest.json"); console.log("## Website monitor — "+r.checkedAt+"\n\n| Site | Page | Status | Response time |\n|---|---|---|---|"); for(const p of r.results) console.log("| "+p.site+" | "+p.name+" | "+(p.blocked?"REGIONAL BLOCK":p.ok?"HEALTHY":"FAILED: "+p.reason)+" | "+p.ms+" ms |")' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload latest probe report
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: monitor-results
+          path: .monitor-state/latest.json
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 3

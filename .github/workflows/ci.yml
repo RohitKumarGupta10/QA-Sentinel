@@ -1,0 +1,346 @@
+name: Rohit QA Sentinel - Build, Test & Report
+run-name: "QA Sentinel #${{ github.run_number }} - ${{ github.event_name }} - ${{ github.ref_name }} - by ${{ github.actor }}"
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '30 4 * * *' # 10:00 IST
+    - cron: '30 8 * * *' # 14:00 IST
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: 'smoke = page health + forms + safe cart | full = all business audits'
+        type: choice
+        options: [smoke, full]
+        default: smoke
+
+permissions:
+  contents: read
+env:
+  EXPECTED_SITES: quickheal-india,quickheal-global,quickheal-us,seqrite,guardian,foundation,academy
+
+# scheduled runs get their own queue so the 5-minute check never cancels the daily FULL run
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event.schedule || 'manual' }}
+  cancel-in-progress: false
+
+jobs:
+  # =========================================================== 1. PLAN
+  plan:
+    name: 1. Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      args: ${{ steps.scope.outputs.args }}
+      scope_name: ${{ steps.scope.outputs.name }}
+    steps:
+      - name: Choose test scope
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          INPUT_SCOPE: ${{ inputs.scope }}
+        run: |
+          if [ "$EVENT" = "schedule" ] || [ "$INPUT_SCOPE" = "full" ]; then
+            ARGS=""; NAME="FULL (all business and safe journey tests)"
+          else
+            ARGS="tests/pages.spec.ts tests/forms.spec.ts tests/cart.spec.ts"; NAME="SMOKE (pages + forms + cart)"
+          fi
+          echo "args=$ARGS" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Pipeline plan"
+            echo "| | |"; echo "|---|---|"
+            echo "| Trigger | $EVENT by $GITHUB_ACTOR |"
+            echo "| Branch | \`$GITHUB_REF_NAME\` |"
+            echo "| Commit | \`${GITHUB_SHA::7}\` |"
+            echo "| Scope | $NAME |"
+            echo "| Stages | Plan, Build, Test (one job per website), Report, Deploy |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # =========================================================== 2. BUILD
+  build:
+    name: 2. Build and quality checks
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Cache npm
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            echo "::warning title=package-lock.json missing::Upload package-lock.json to the repo root for reproducible builds"
+            npm install
+          fi
+      - name: Type-check (TypeScript)
+        run: npm run typecheck
+      - name: Build (compile flaky-finder)
+        run: npm run build
+      - name: Offline automation contract checks
+        run: npm run validate:offline
+      - name: Security audit (npm audit, non-blocking)
+        run: |
+          set +e
+          npm audit --audit-level=high > audit.txt 2>&1
+          code=$?
+          { echo "### Dependency security audit"; echo '```'; tail -n 15 audit.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ $code -ne 0 ]; then echo "::warning title=npm audit::Vulnerabilities of high severity or above were found"; fi
+          exit 0
+      - name: Build summary
+        run: |
+          {
+            echo "## Build passed"
+            echo "| | |"; echo "|---|---|"
+            echo "| Runner | $RUNNER_OS ($ImageOS) |"
+            echo "| Node | $(node -v) |"
+            echo "| TypeScript | $(npx tsc -v) |"
+            echo "| Playwright | $(npx playwright --version) |"
+            echo "| Tests found | $(npx playwright test --list --reporter=list | tail -1) |"
+            echo "| Checks | type-check OK, flaky-finder compiled |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # =========================================================== 3. TEST (one job per website)
+  test:
+    name: 3. Test - ${{ matrix.name }}
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 'QuickHeal India',  slug: 'quickheal-india',  grep: '\[QuickHeal India\]' }
+          - { name: 'QuickHeal Global', slug: 'quickheal-global', grep: '\[QuickHeal Global\]' }
+          - { name: 'QuickHeal US',     slug: 'quickheal-us',     grep: '\[QuickHeal US\]' }
+          - { name: 'Seqrite',          slug: 'seqrite',          grep: '\[Seqrite\]' }
+          - { name: 'Guardian',         slug: 'guardian',         grep: '\[Guardian\]' }
+          - { name: 'Foundation', slug: 'foundation', grep: '\[Foundation\]' }
+          - { name: 'Academy', slug: 'academy', grep: '\[Academy\]' }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Cache npm
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-
+      - name: Install dependencies
+        run: if [ -f package-lock.json ]; then npm ci; else npm install; fi
+      - run: npm run build
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json') }}
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Run flaky test finder (2 builds, compare, quarantine)
+        env:
+          PW_ARGS: ${{ needs.plan.outputs.args }}
+          PW_GREP: ${{ matrix.grep }}
+          GROQ_API_KEY: ${{ github.event_name != 'pull_request' && secrets.GROQ_API_KEY || '' }}
+          STRICT_AUDITS: ${{ vars.STRICT_AUDITS }}
+          STRICT_REGION: ${{ vars.STRICT_REGION }}
+          STRICT_VALIDATION: ${{ vars.STRICT_VALIDATION }}
+        run: |
+          # exit 0 = all good, exit 1 = broken tests found (the Quality gate reports those),
+          # exit 2+ = the finder itself crashed -> fail this job
+          code=0
+          node --no-warnings flaky-finder.js --auto || code=$?
+          if [ "$code" -gt 1 ]; then exit "$code"; fi
+
+      - name: Add warnings and errors to the Summary page
+        if: always()
+        run: |
+          if [ -f flaky_report.md ]; then node scripts/dashboard.js annotate flaky_report.md; fi
+
+      - name: Show this website's results
+        if: always()
+        run: |
+          echo "## ${{ matrix.name }} - ${{ needs.plan.outputs.scope_name }}" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f flaky_report.md ]; then
+            cat flaky_report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No report was produced (tests could not start). See the step log." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload Playwright HTML report
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: playwright-report-${{ matrix.slug }}
+          path: playwright-report/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Upload Build 1 HTML report (screenshots of the first run)
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: build1-report-${{ matrix.slug }}
+          path: playwright-report-build1/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Upload flaky report and raw results
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: flaky-report-${{ matrix.slug }}
+          path: |
+            flaky_report.md
+            quarantine.json
+            build1.json
+            build2.json
+          retention-days: 14
+          if-no-files-found: warn
+
+  # =========================================================== 4. REPORT + QUALITY GATE
+  report:
+    name: 4. Report and quality gate
+    needs: [plan, test]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Download all flaky reports
+        continue-on-error: true
+        uses: actions/download-artifact@v5
+        with:
+          pattern: flaky-report-*
+          path: reports
+      - name: Consolidated report (Summary page)
+        env:
+          SCOPE_NAME: ${{ needs.plan.outputs.scope_name }}
+        run: node scripts/dashboard.js summary reports >> "$GITHUB_STEP_SUMMARY"
+      - name: Quality gate (fails if any test is broken)
+        env:
+          PIPELINE_ERROR: ${{ needs.test.result != 'success' }}
+        run: node scripts/dashboard.js gate reports
+
+  # =========================================================== 5. DEPLOY (optional)
+  build-dashboard:
+    name: 5a. Build dashboard
+    needs: [plan, test, report]
+    # runs by default unless DEPLOY_PAGES=false, never on pull requests
+    if: ${{ always() && !cancelled() && vars.DEPLOY_PAGES != 'false' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Download flaky reports
+        continue-on-error: true
+        uses: actions/download-artifact@v5
+        with:
+          pattern: flaky-report-*
+          path: reports
+      - name: Build dashboard page
+        env:
+          SCOPE_NAME: ${{ needs.plan.outputs.scope_name }}
+        run: node scripts/dashboard.js html reports site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy-report:
+    name: 5b. Deploy dashboard (GitHub Pages)
+    needs: build-dashboard
+    if: ${{ always() && !cancelled() && needs.build-dashboard.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: sentinel-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Wait for the uploaded page to register
+        run: sleep 15
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  # =========================================================== 6. NOTIFY (Activepieces -> Gmail)
+  notify:
+    name: 6. Notify (Activepieces email alert)
+    needs: [plan, build, test, report, build-dashboard, deploy-report]
+    # Scheduled full runs always notify. Other runs notify only on failure/flaky/incomplete.
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Download flaky reports
+        continue-on-error: true
+        uses: actions/download-artifact@v5
+        with:
+          pattern: flaky-report-*
+          path: reports
+      - name: Build notification payload
+        env:
+          SCOPE_NAME: ${{ needs.plan.outputs.scope_name }}
+          PIPELINE_ERROR: ${{ needs.plan.result != 'success' || needs.build.result != 'success' || needs.test.result != 'success' || needs.build-dashboard.result == 'failure' || needs.deploy-report.result == 'failure' }}
+        run: |
+          mkdir -p reports
+          node scripts/dashboard.js notify reports > payload.json
+          if [ "${{ needs.report.result }}" = "failure" ] && node -e "process.exit(['PASSED','INCOMPLETE'].includes(require('./payload.json').status)?0:1)"; then
+            PIPELINE_ERROR=true node scripts/dashboard.js notify reports > payload.json
+          fi
+      - name: Save notification payload
+        uses: actions/upload-artifact@v5
+        with:
+          name: notification-payload
+          path: payload.json
+          retention-days: 7
+      - name: Send to Activepieces
+        env:
+          AP_URL: ${{ secrets.ACTIVEPIECES_WEBHOOK_URL }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != "schedule" ] && node -e "process.exit(['PASSED','INCOMPLETE'].includes(require('./payload.json').status)?0:1)"; then
+            echo "No confirmed failure in non-scheduled run: no email."
+            exit 0
+          fi
+          if [ -z "$AP_URL" ]; then
+            echo "::warning title=Activepieces::Secret ACTIVEPIECES_WEBHOOK_URL is not set, so no email was sent"
+            echo "### Email not sent: configure ACTIVEPIECES_WEBHOOK_URL" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          curl -fsS --max-time 40 -X POST \
+            -H 'Content-Type: application/json' --data @payload.json "$AP_URL"
+          echo "Alert sent to Activepieces"
